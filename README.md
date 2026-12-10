@@ -29,3 +29,27 @@ Or with the kit's public examples:
 ```sh
 python3 main.py < sample.txt
 ```
+
+Sample from the bounty description (`sample.txt`):
+
+```text
+2
+6 7
+0 3 6
+0 3
+3 4 6
+2 4 5
+1 2 5 6
+1 6
+3 3
+0 1
+1 2
+0 2
+```
+
+Expected output:
+
+```text
+1 3 5
+-1
+```

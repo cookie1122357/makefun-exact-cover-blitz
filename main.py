@@ -1,31 +1,28 @@
 #!/usr/bin/env python3
-"""Exact Cover Blitz solver: lexicographically smallest exact cover.
+"""Lexicographically smallest exact cover, batch solver (optimized).
 
-Method
-------
-Lexicographic order on sorted row lists is the same as lexicographic order
-on characteristic vectors read row 0..R-1 with 1 > 0: two covers first
-differ (in sorted order) at the smallest row index where their membership
-differs, and the cover containing that row is the smaller one.  Hence the
-lexicographically smallest cover is the characteristic-vector lex-maximum
-cover, found greedily row by row: include row r iff some exact cover
-extends the decisions made so far plus r.
+Lex-min sorted row list == characteristic-vector lex-max (prefer including
+the smaller row at the first difference), so rows are decided in ascending
+order: include row r iff some exact cover extends the decisions so far + r.
 
-Each "is there a cover?" question is answered by a bitset Algorithm X
-feasibility search (MRV column choice, rows tried ascending, first hit
-wins) with a shared failure memo keyed by (remaining columns, available
-rows).  The memo is shared across all greedy steps of one instance, so
-work done proving one branch dead is never repeated.
+The feasibility oracle is a bitset Algorithm X (MRV column choice) that
+returns a *witness* cover (row bitmask), memoised by the set of columns
+still to cover.  The memo key needs nothing else: rows usable for a column
+set are exactly those whose mask fits inside it (a row disjoint from every
+already-covered column), and a row the greedy loop has skipped can never
+appear in a later witness -- if it did, that witness plus the rows included
+since would have been a cover extending the earlier decision to include it,
+contradicting the skip.  So one memo serves every greedy step.
 
-Why plain first-found Algorithm X is NOT enough: branching on "which row
-covers column c" partitions solutions by that row, and a later branch can
-contain a smaller row that does not cover c, e.g. covers {5,7,8} vs
-{0,6} -- first-found returns {5,7,8} although {0,6} is smaller.  The
-greedy loop above is what makes the result provably lex-minimal.
+Greedy step for row r: if the current witness already contains r, take it
+for free.  Otherwise ask the oracle about the columns left after taking r;
+a witness there means r improves the answer lexicographically, so take r
+and adopt the new witness.  Each successful oracle call strictly improves
+the witness, and failures are memoised, so total search work stays close
+to a single feasibility search instead of one per row.
 
-I/O contract (RULES): no argv -> read the single file in /input, write
-/output/<id>.out.  With argv: main.py <infile> <outfile> (local testing).
-Pure Python 3 standard library.  No stdin/stdout use.
+I/O: no argv -> the single /input/*.in file, answer to /output/<id>.out.
+With argv: main.py <infile> <outfile> (local testing).  Stdlib only.
 """
 
 import os
@@ -33,151 +30,148 @@ import sys
 
 sys.setrecursionlimit(10000)
 
+# Column token -> bit, for bytes-level parsing without int() per token.
+_BIT = {str(i).encode(): 1 << i for i in range(30)}
+
 
 def parse(data):
-    """Parse batch bytes -> list of (C, [row_mask, ...])."""
+    """Batch bytes -> list of (C, [row_mask, ...]).  Input format is the
+    brief's: LF lines, single spaces, no empty lines (a trailing empty
+    piece after the final LF is tolerated)."""
     lines = data.split(b"\n")
-    pos = 0
-    n = len(lines)
-
-    def next_nonempty():
-        nonlocal pos
-        while pos < n and not lines[pos].strip():
-            pos += 1
-        if pos >= n:
-            return None
-        line = lines[pos]
-        pos += 1
-        return line
-
-    first = next_nonempty()
-    if first is None:
-        return []
-    t = int(first.split()[0])
+    bit = _BIT
     cases = []
+    append_case = cases.append
+    pos = 0
+    while pos < len(lines) and not lines[pos]:
+        pos += 1
+    if pos >= len(lines):
+        return cases
+    t = int(lines[pos])
+    pos += 1
     for _ in range(t):
-        header = next_nonempty()
-        if header is None:
-            break
-        parts = header.split()
-        r, c = int(parts[0]), int(parts[1])
-        rows = []
-        for _ in range(r):
-            line = lines[pos] if pos < n else b""
+        while pos < len(lines) and not lines[pos]:
             pos += 1
+        if pos >= len(lines):
+            break
+        header = lines[pos].split()
+        pos += 1
+        r_count = int(header[0])
+        c_count = int(header[1])
+        rows = []
+        append_row = rows.append
+        for _ in range(r_count):
             mask = 0
-            for tok in line.split():
-                mask |= 1 << int(tok)
-            rows.append(mask)
-        cases.append((c, rows))
+            for tok in lines[pos].split():
+                mask |= bit[tok]
+            pos += 1
+            append_row(mask)
+        append_case((c_count, rows))
     return cases
 
 
-def solve_instance(c, rows):
-    """Return sorted list of row indices of the lex-min exact cover, or None."""
+def solve_instance(c_count, rows):
+    """Sorted row indices of the lex-min exact cover, or None."""
     r_count = len(rows)
-    full = (1 << c) - 1
-    if c == 0:
+    full = (1 << c_count) - 1
+    if full == 0:
         return []
+
     # Column -> bitmask of rows covering it.
-    col_rows = [0] * c
+    col_rows = [0] * c_count
     for i, m in enumerate(rows):
-        mm = m
-        while mm:
-            b = mm & -mm
-            col_rows[b.bit_length() - 1] |= 1 << i
-            mm ^= b
+        bit_i = 1 << i
+        while m:
+            b = m & -m
+            col_rows[b.bit_length() - 1] |= bit_i
+            m ^= b
     # Row -> bitmask of rows sharing >= 1 column with it (incl. itself).
-    conflict = [0] * r_count
-    for i in range(r_count):
-        cm = 0
-        mm = rows[i]
-        while mm:
-            b = mm & -mm
-            cm |= col_rows[b.bit_length() - 1]
-            mm ^= b
-        conflict[i] = cm
+    conflict = [None] * r_count
 
-    failed = set()
-    bit_count = int.bit_count
+    def conflict_of(r):
+        cm = conflict[r]
+        if cm is None:
+            cm = 0
+            m = rows[r]
+            while m:
+                b = m & -m
+                cm |= col_rows[b.bit_length() - 1]
+                m ^= b
+            conflict[r] = cm
+        return cm
 
-    def feasible(cols, avail):
-        """True iff the uncovered columns `cols` can be exactly covered
-        using only rows in `avail` (every avail row's mask is a subset
-        of `cols`).  First hit wins; failures are memoised."""
+    memo = {}          # cols -> witness row bitmask, or -1 if uncoverable
+    memo_get = memo.get
+    popcount = int.bit_count
+
+    def oracle(cols, avail):
+        """Witness cover (row bitmask) of exactly `cols` using rows from
+        `avail` (invariant: every avail row's mask fits inside cols),
+        or -1 if none exists."""
         if cols == 0:
-            return True
-        key = cols | (avail << 30)
-        if key in failed:
-            return False
+            return 0
+        w = memo_get(cols)
+        if w is not None:
+            return w
         # MRV: uncovered column with fewest available covering rows.
-        best_rows = 0
-        best_n = 1 << 30
+        best_cand = 0
+        best_n = 65
         m = cols
         while m:
             b = m & -m
             cand = col_rows[b.bit_length() - 1] & avail
-            nn = bit_count(cand)
-            if nn == 0:
-                failed.add(key)
-                return False
-            if nn < best_n:
-                best_n = nn
-                best_rows = cand
-                if nn == 1:
+            n = popcount(cand)
+            if n == 0:
+                memo[cols] = -1
+                return -1
+            if n < best_n:
+                best_n = n
+                best_cand = cand
+                if n == 1:
                     break
             m ^= b
-        cand = best_rows
+        cand = best_cand
         while cand:
             b = cand & -cand
-            rr = b.bit_length() - 1
-            if feasible(cols & ~rows[rr], avail & ~conflict[rr]):
-                return True
+            r = b.bit_length() - 1
+            sub = oracle(cols & ~rows[r], avail & ~conflict_of(r))
+            if sub >= 0:
+                w = sub | b
+                memo[cols] = w
+                return w
             cand ^= b
-        failed.add(key)
-        return False
+        memo[cols] = -1
+        return -1
 
-    all_rows = (1 << r_count) - 1
-    if not feasible(full, all_rows):
+    avail = (1 << r_count) - 1
+    witness = oracle(full, avail)
+    if witness < 0:
         return None
 
     included = []
+    append_inc = included.append
     cols = full
-    forbidden = 0  # rows decided out
     for r in range(r_count):
         if cols == 0:
             break
+        bit_r = 1 << r
+        if witness & bit_r:
+            append_inc(r)
+            cols &= ~rows[r]
+            avail &= ~conflict_of(r)
+            witness &= ~bit_r
+            continue
         rm = rows[r]
-        if rm == 0:
+        if rm == 0 or rm & ~cols:
             continue
-        if rm & ~cols:
-            continue  # conflicts with an included row
-        if (forbidden >> r) & 1:
-            continue
-        # Available rows: mask subset of remaining cols, not forbidden.
-        avail = 0
-        for i in range(r_count):
-            if not (forbidden >> i) & 1 and not (rows[i] & ~cols):
-                avail |= 1 << i
-        # Forced? r is the only available row covering some remaining col.
-        forced = False
-        mm = rm
-        while mm:
-            b = mm & -mm
-            if bit_count(col_rows[b.bit_length() - 1] & avail) == 1:
-                forced = True
-                break
-            mm ^= b
-        if not forced:
-            new_cols = cols & ~rm
-            new_avail = avail & ~conflict[r]
-            if not feasible(new_cols, new_avail):
-                forbidden |= 1 << r
-                continue
-        included.append(r)
-        cols &= ~rm
-    if cols != 0:
-        return None  # unreachable: feasibility invariant is maintained
+        w2 = oracle(cols & ~rm, avail & ~conflict_of(r))
+        if w2 >= 0:
+            append_inc(r)
+            cols &= ~rm
+            avail &= ~conflict_of(r)
+            witness = w2
+        else:
+            avail &= ~bit_r      # forbid r for later oracle calls
     return included
 
 
@@ -185,24 +179,22 @@ def main(argv):
     if len(argv) >= 3:
         in_path, out_path = argv[1], argv[2]
     else:
-        in_dir = "/input"
-        names = sorted(
-            f for f in os.listdir(in_dir) if f.endswith(".in")
-        )
-        in_path = os.path.join(in_dir, names[0])
-        base = os.path.basename(names[0])
+        names = sorted(f for f in os.listdir("/input") if f.endswith(".in"))
+        in_path = os.path.join("/input", names[0])
+        base = names[0]
         out_id = base[:-3] if base.endswith(".in") else base
         out_path = os.path.join("/output", out_id + ".out")
         os.makedirs("/output", exist_ok=True)
     with open(in_path, "rb") as fh:
         data = fh.read()
     out_lines = []
-    for c, rows in parse(data):
-        sol = solve_instance(c, rows)
+    append_line = out_lines.append
+    for c_count, rows in parse(data):
+        sol = solve_instance(c_count, rows)
         if sol is None:
-            out_lines.append("-1")
+            append_line("-1")
         else:
-            out_lines.append(" ".join(str(x) for x in sol))
+            append_line(" ".join(map(str, sol)))
     with open(out_path, "w") as fh:
         fh.write("\n".join(out_lines) + "\n")
 

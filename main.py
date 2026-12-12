@@ -31,65 +31,61 @@ import sys
 sys.setrecursionlimit(10000)
 
 # Column token -> bit, for bytes-level parsing without int() per token.
-_BIT = {str(i).encode(): 1 << i for i in range(30)}
+_BIT = {str(i).encode(): (1 << i, i) for i in range(30)}
 
 
 def parse(data):
-    """Batch bytes -> list of (C, [row_mask, ...]).  Input format is the
-    brief's: LF lines, single spaces, no empty lines (a trailing empty
-    piece after the final LF is tolerated)."""
     lines = data.split(b"\n")
+    if not lines[0]:
+        lines = [l for l in lines if l]
     bit = _BIT
     cases = []
     append_case = cases.append
-    pos = 0
-    while pos < len(lines) and not lines[pos]:
-        pos += 1
-    if pos >= len(lines):
-        return cases
-    t = int(lines[pos])
-    pos += 1
+    t = int(lines[0])
+    pos = 1
     for _ in range(t):
-        while pos < len(lines) and not lines[pos]:
-            pos += 1
-        if pos >= len(lines):
-            break
         header = lines[pos].split()
         pos += 1
         r_count = int(header[0])
         c_count = int(header[1])
         rows = []
         append_row = rows.append
-        for _ in range(r_count):
+        col_rows = [0] * c_count
+        for i in range(r_count):
             mask = 0
+            bit_i = 1 << i
             for tok in lines[pos].split():
-                mask |= bit[tok]
+                b, ci = bit[tok]
+                mask |= b
+                col_rows[ci] |= bit_i
             pos += 1
             append_row(mask)
-        append_case((c_count, rows))
+        append_case((c_count, rows, col_rows))
     return cases
 
 
-def solve_instance(c_count, rows):
+def solve_instance(c_count, rows, col_rows=None):
     """Sorted row indices of the lex-min exact cover, or None."""
     r_count = len(rows)
     full = (1 << c_count) - 1
     if full == 0:
         return []
 
-    # Column -> bitmask of rows covering it.
-    col_rows = [0] * c_count
-    for i, m in enumerate(rows):
-        bit_i = 1 << i
-        while m:
-            b = m & -m
-            col_rows[b.bit_length() - 1] |= bit_i
-            m ^= b
+    if col_rows is None:
+        col_rows = [0] * c_count
+        for i, m in enumerate(rows):
+            bit_i = 1 << i
+            while m:
+                b = m & -m
+                col_rows[b.bit_length() - 1] |= bit_i
+                m ^= b
     # Row -> bitmask of rows sharing >= 1 column with it (incl. itself).
-    conflict = [None] * r_count
+    all_rows = (1 << r_count) - 1
+    not_conflict = [None] * r_count
+    not_rows = [~m for m in rows]
 
-    def conflict_of(r):
-        cm = conflict[r]
+    def not_conflict_of(r):
+        cm = not_conflict[r]
         if cm is None:
             cm = 0
             m = rows[r]
@@ -97,7 +93,8 @@ def solve_instance(c_count, rows):
                 b = m & -m
                 cm |= col_rows[b.bit_length() - 1]
                 m ^= b
-            conflict[r] = cm
+            cm = all_rows & ~cm
+            not_conflict[r] = cm
         return cm
 
     memo = {}          # cols -> witness row bitmask, or -1 if uncoverable
@@ -134,7 +131,7 @@ def solve_instance(c_count, rows):
         while cand:
             b = cand & -cand
             r = b.bit_length() - 1
-            sub = oracle(cols & ~rows[r], avail & ~conflict_of(r))
+            sub = oracle(cols & not_rows[r], avail & not_conflict_of(r))
             if sub >= 0:
                 w = sub | b
                 memo[cols] = w
@@ -158,17 +155,17 @@ def solve_instance(c_count, rows):
         if witness & bit_r:
             append_inc(r)
             cols &= ~rows[r]
-            avail &= ~conflict_of(r)
+            avail &= not_conflict_of(r)
             witness &= ~bit_r
             continue
         rm = rows[r]
         if rm == 0 or rm & ~cols:
             continue
-        w2 = oracle(cols & ~rm, avail & ~conflict_of(r))
+        w2 = oracle(cols & ~rm, avail & not_conflict_of(r))
         if w2 >= 0:
             append_inc(r)
             cols &= ~rm
-            avail &= ~conflict_of(r)
+            avail &= not_conflict_of(r)
             witness = w2
         else:
             avail &= ~bit_r      # forbid r for later oracle calls
@@ -189,15 +186,17 @@ def main(argv):
         data = fh.read()
     out_lines = []
     append_line = out_lines.append
-    for c_count, rows in parse(data):
-        sol = solve_instance(c_count, rows)
+    for case in parse(data):
+        sol = solve_instance(*case)
         if sol is None:
             append_line("-1")
         else:
             append_line(" ".join(map(str, sol)))
-    with open(out_path, "w") as fh:
-        fh.write("\n".join(out_lines) + "\n")
+    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    os.write(fd, ("\n".join(out_lines) + "\n").encode())
+    os.close(fd)
 
 
 if __name__ == "__main__":
     main(sys.argv)
+    os._exit(0)

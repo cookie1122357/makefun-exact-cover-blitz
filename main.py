@@ -102,42 +102,56 @@ def solve_instance(c_count, rows, col_rows=None):
     popcount = int.bit_count
 
     def oracle(cols, avail):
-        """Witness cover (row bitmask) of exactly `cols` using rows from
-        `avail` (invariant: every avail row's mask fits inside cols),
-        or -1 if none exists."""
+        """Witness cover of exactly `cols` from `avail`, or -1.
+        Forced (unit-column) rows are applied in-frame in a chain; recursion
+        only happens at branching nodes (best_n >= 2).  Memo is keyed by the
+        entry `cols` only; intermediate forced states are not memoised."""
         if cols == 0:
             return 0
         w = memo_get(cols)
         if w is not None:
             return w
-        # MRV: uncovered column with fewest available covering rows.
-        best_cand = 0
-        best_n = 65
-        m = cols
-        while m:
-            b = m & -m
-            cand = col_rows[b.bit_length() - 1] & avail
-            n = popcount(cand)
-            if n == 0:
-                memo[cols] = -1
-                return -1
-            if n < best_n:
-                best_n = n
-                best_cand = cand
-                if n == 1:
-                    break
-            m ^= b
+        orig_cols = cols
+        forced = 0
+        while True:
+            # MRV: uncovered column with fewest available covering rows.
+            best_cand = 0
+            best_n = 65
+            m = cols
+            while m:
+                b = m & -m
+                cand = col_rows[b.bit_length() - 1] & avail
+                n = popcount(cand)
+                if n == 0:
+                    memo[orig_cols] = -1
+                    return -1
+                if n < best_n:
+                    best_n = n
+                    best_cand = cand
+                    if n == 1:
+                        break
+                m ^= b
+            if best_n != 1:
+                break
+            r = best_cand.bit_length() - 1
+            forced |= best_cand
+            cols &= not_rows[r]
+            if cols == 0:
+                memo[orig_cols] = forced
+                return forced
+            nc = not_conflict[r]
+            avail &= nc if nc is not None else not_conflict_of(r)
         cand = best_cand
         while cand:
             b = cand & -cand
             r = b.bit_length() - 1
             sub = oracle(cols & not_rows[r], avail & not_conflict_of(r))
             if sub >= 0:
-                w = sub | b
-                memo[cols] = w
+                w = forced | sub | b
+                memo[orig_cols] = w
                 return w
             cand ^= b
-        memo[cols] = -1
+        memo[orig_cols] = -1
         return -1
 
     avail = (1 << r_count) - 1

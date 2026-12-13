@@ -14,9 +14,11 @@ Reads a batch of up to 64 exact-cover instances from `/input/<id>.in` and writes
 
 Lexicographic order on sorted row lists is the same as lexicographic order on characteristic vectors read row 0..R-1 with 1 > 0, so the lexicographically smallest cover is the characteristic-vector lex-maximum cover, found greedily row by row: include row r iff some exact cover extends the decisions made so far plus r.
 
-Each "is there a cover?" question is answered by a bitset Algorithm X feasibility search (MRV column choice, rows tried ascending, first hit wins) with a shared failure memo keyed by (remaining columns, available rows). The memo is shared across all greedy steps of one instance, so work done proving one branch dead is never repeated.
+Each "is there a cover?" question is answered by a bitset Algorithm X feasibility search (MRV column choice via 8-bit chunk tables, rows tried ascending, first hit wins) returning a witness cover memoised by the set of columns still to cover, shared across all greedy steps of one instance. The column-to-rows transpose is a 64x64 SWAR bit-matrix transpose packed with `struct`.
 
-Pure Python 3 standard library, no network, no extra files.
+`main.py` is a startup stub: on CPython 3.13 it execs a marshal bytecode blob compiled from the solver source (skipping parse/compile time at startup); the identical source is embedded in the stub as a fallback for other interpreters and shipped readably as `exact_cover_source.py`. Input parsing splits the batch with `splitlines`, and the stage masks are built from a byte-pattern formula instead of a table loop, trimming fixed per-file startup work.
+
+Pure Python 3 standard library, no network, no extra files. Garbage collection is disabled in the stub, since the solver's allocations are short-lived and acyclic.
 
 ## Local check
 
